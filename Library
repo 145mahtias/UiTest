@@ -2420,7 +2420,7 @@ Library.Window = function(Self, Params)
 
     local Window = {
         Name = Params.Name or Params.name or "descendant.lua",
-        Size = Params.Size or Params.size or UDim2.fromOffset(620, 430),
+        Size = Params.Size or Params.size or UDim2.fromOffset(720, 500),
 
         IsOpen = true,
         Pages = { },
@@ -5910,6 +5910,11 @@ Library.InitWindow = function(Self)
     local Window = Self.Window or Self
 
     Library.ConfigWindow = BuildConfigWindow(Window)
+
+    -- Host scripts that build their own stages never call LogoOverlay, so create it here.
+    if not Library.LogoOverlayObject then
+        Library:LogoOverlay({ })
+    end
 
     local SettingsPage = Window:Page({ Name = "Settings" })
 
