@@ -50,9 +50,16 @@ Library = {
 
     BlurEnabled = true,
     BlurSize = 12,
-    MinSize = Vector2.new(520, 360),
-    SidebarWidth = 118,
-    TabHeight = 24,
+    MinSize = Vector2.new(460, 320),
+    SidebarWidth = 104,
+    TabHeight = 22,
+
+    NotifySettings = {
+        Position = "Bottom Right",
+        Mode = "Old",
+        TextSize = 12,
+    },
+    Previews = { },
 
     Theme = {
         ["Window"]        = Color3.fromRGB(40, 41, 47),
@@ -284,6 +291,7 @@ end
 -- half-faded values for the real ones, which used to leave settings stuck see-through.
 local FadeBase = setmetatable({ }, { __mode = "k" })
 local FadeHolders = setmetatable({ }, { __mode = "k" })
+local ActiveFaders = setmetatable({ }, { __mode = "k" })
 
 local function WriteFade(Object)
     local Base = FadeBase[Object]
@@ -310,6 +318,8 @@ local function Fader(Root, UseScale, Kind)
         Tween = nil,
         Alpha = Root.Visible and 1 or 0,
     }
+
+    ActiveFaders[Fade] = true
 
     local Driver = Instance.new("NumberValue")
     Driver.Value = Fade.Alpha
@@ -830,9 +840,20 @@ Library.IsMouseOverFrame = function(Self, Object)
     return IsMouseOver(Object or (Self.Instance))
 end
 
+-- A theme pass first settles every running fade, so no fader later restores values it captured
+-- before the repaint. Each themed function runs in its own pcall: one that errors used to abort
+-- the loop and leave every control registered after it (the dependency toggles) unpainted.
 Library.Refresh = function(Self)
+    for Fade in ActiveFaders do
+        Fade:Finish()
+    end
+
     for _, Function in Library.Themed do
-        Function()
+        local Ok, Result = pcall(Function)
+
+        if not Ok then
+            warn("[descendant] themed repaint error: " .. tostring(Result))
+        end
     end
 end
 
@@ -1020,13 +1041,32 @@ Library.NotifHolder = New("Frame", {
     Size = UDim2.new(0, 400, 1, -24),
 })
 
-New("UIListLayout", {
+Library.NotifLayout = New("UIListLayout", {
     Parent = Library.NotifHolder,
     VerticalAlignment = Enum.VerticalAlignment.Bottom,
     HorizontalAlignment = Enum.HorizontalAlignment.Right,
     SortOrder = Enum.SortOrder.LayoutOrder,
     Padding = UDim.new(0, 4),
 })
+
+-- Top left starts lower so it clears the watermark.
+local NotifCorners = {
+    ["Top Right"]    = { Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 12), Vertical = Enum.VerticalAlignment.Top,    Horizontal = Enum.HorizontalAlignment.Right },
+    ["Top Left"]     = { Anchor = Vector2.new(0, 0), Position = UDim2.new(0, 12, 0, 46),  Vertical = Enum.VerticalAlignment.Top,    Horizontal = Enum.HorizontalAlignment.Left },
+    ["Bottom Right"] = { Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -12), Vertical = Enum.VerticalAlignment.Bottom, Horizontal = Enum.HorizontalAlignment.Right },
+    ["Bottom Left"]  = { Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -12),  Vertical = Enum.VerticalAlignment.Bottom, Horizontal = Enum.HorizontalAlignment.Left },
+}
+
+Library.ApplyNotifLayout = function(Self)
+    local Corner = NotifCorners[Library.NotifySettings.Position] or NotifCorners["Bottom Right"]
+
+    Library.NotifHolder.AnchorPoint = Corner.Anchor
+    Library.NotifHolder.Position = Corner.Position
+    Library.NotifLayout.VerticalAlignment = Corner.Vertical
+    Library.NotifLayout.HorizontalAlignment = Corner.Horizontal
+end
+
+Library:ApplyNotifLayout()
 
 Connect(RunService.RenderStepped, function()
     for _, Frame in Library.OpenFrames do
@@ -1046,23 +1086,143 @@ end
 --#endregion
 
 --#region Notification
+local NotifySlideDistance = 440
+
+-- "New" mode: a black card with an accent line on top. The wrapper keeps the layout slot; the card
+-- inside slides in from the screen edge while fading in, and on the way out slides back, fades and
+-- the slot collapses so the stack closes smoothly.
+local function NotifyCard(Rich, Time, TextSize)
+    local Right = Library.NotifySettings.Position:find("Right", 1, true) ~= nil
+    local Side = Right and 1 or 0
+    local Height = TextSize + 16
+    local Hidden = UDim2.new(Side, Right and NotifySlideDistance or -NotifySlideDistance, 0, 0)
+    local Shown = UDim2.new(Side, 0, 0, 0)
+
+    local Wrapper = New("Frame", {
+        Parent = Library.NotifHolder,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, Height),
+        LayoutOrder = NextOrder(),
+    })
+
+    local Card = New("Frame", {
+        Parent = Wrapper,
+        AnchorPoint = Vector2.new(Side, 0),
+        Position = Hidden,
+        Size = UDim2.new(0, 0, 1, 0),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = Black,
+        BackgroundTransparency = 1,
+    })
+
+    local Stroke = New("UIStroke", {
+        Parent = Card,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        LineJoinMode = Enum.LineJoinMode.Miter,
+        Color = Theme["Field Outline"],
+        Transparency = 1,
+    })
+
+    New("UIPadding", { Parent = Card, PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) })
+
+    local Label = New("TextLabel", {
+        Parent = Card,
+        RichText = true,
+        AutomaticSize = Enum.AutomaticSize.X,
+        Size = UDim2.new(0, 0, 1, 0),
+        TextSize = TextSize,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTransparency = 1,
+        TextStrokeTransparency = 1,
+        Text = Rich,
+    })
+
+    local Line = New("Frame", {
+        Parent = Card,
+        Size = UDim2.new(1, 0, 0, 2),
+        BackgroundColor3 = Theme.Accent,
+        BackgroundTransparency = 1,
+        ZIndex = 2,
+    })
+    local LineGlow = Glow(Line)
+
+    local Bar = New("Frame", {
+        Parent = Card,
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 0, 1, 0),
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = Theme.Accent,
+        BackgroundTransparency = 1,
+        ZIndex = 2,
+    })
+
+    local function Play(Object, Properties, Info)
+        TweenService:Create(Object, Info, Properties):Play()
+    end
+
+    local InInfo = TweenInfo.new(0.45, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+    Play(Card, { Position = Shown, BackgroundTransparency = 0.08 }, InInfo)
+    Play(Stroke, { Transparency = 0.35 }, InInfo)
+    Play(Label, { TextTransparency = 0, TextStrokeTransparency = 0 }, InInfo)
+    Play(Line, { BackgroundTransparency = 0 }, InInfo)
+    Play(Bar, { BackgroundTransparency = 0.45 }, InInfo)
+    Play(LineGlow, { Transparency = 1 - math.clamp(Library.Glow.Strength * 0.6, 0, 1) }, InInfo)
+    Play(Bar, { Size = UDim2.new(0, 0, 0, 1) }, TweenInfo.new(Time, Enum.EasingStyle.Linear))
+
+    task.delay(Time, function()
+        if Library.Unloaded or not Wrapper.Parent then
+            return
+        end
+
+        local OutInfo = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        local Out = TweenService:Create(Card, OutInfo, { Position = Hidden, BackgroundTransparency = 1 })
+
+        Play(Stroke, { Transparency = 1 }, OutInfo)
+        Play(Label, { TextTransparency = 1, TextStrokeTransparency = 1 }, OutInfo)
+        Play(Line, { BackgroundTransparency = 1 }, OutInfo)
+        Play(Bar, { BackgroundTransparency = 1 }, OutInfo)
+        Play(LineGlow, { Transparency = 1 }, OutInfo)
+        Out:Play()
+        Out.Completed:Wait()
+
+        if Library.Unloaded or not Wrapper.Parent then
+            return
+        end
+
+        local Collapse = TweenService:Create(Wrapper, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Size = UDim2.new(1, 0, 0, 0) })
+        Collapse:Play()
+        Collapse.Completed:Wait()
+        Wrapper:Destroy()
+    end)
+end
+
 Library.Notification = function(Self, Params)
     Params = Params or { }
 
     local Text = Params.Name or Params.name or Params.Text or Params.text or "notification"
     local Title = Params.Title or Params.title or Library.Name
     local Time = Params.Time or Params.time or 3
+    local Settings = Library.NotifySettings
+    local TextSize = Settings.TextSize
+    local Rich = string.format('[<font color="%s">%s</font>] %s', ToRichColor(Theme.Accent), tostring(Title), tostring(Text))
+
+    if Settings.Mode == "New" then
+        NotifyCard(Rich, Time, TextSize)
+        return
+    end
 
     local Label = New("TextLabel", {
         Parent = Library.NotifHolder,
         RichText = true,
         AutomaticSize = Enum.AutomaticSize.X,
-        Size = UDim2.new(0, 0, 0, 15),
-        TextXAlignment = Enum.TextXAlignment.Right,
+        Size = UDim2.new(0, 0, 0, TextSize + 3),
+        TextSize = TextSize,
+        TextXAlignment = Settings.Position:find("Right", 1, true) and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left,
         TextTransparency = 1,
         TextStrokeTransparency = 1,
         LayoutOrder = NextOrder(),
-        Text = string.format('[<font color="%s">%s</font>] %s', ToRichColor(Theme.Accent), tostring(Title), tostring(Text)),
+        Text = Rich,
     })
 
     Tween(Label, { TextTransparency = 0, TextStrokeTransparency = 0 })
@@ -2209,7 +2369,7 @@ Library.Window = function(Self, Params)
 
     local Window = {
         Name = Params.Name or Params.name or "descendant.lua",
-        Size = Params.Size or Params.size or UDim2.fromOffset(760, 520),
+        Size = Params.Size or Params.size or UDim2.fromOffset(620, 430),
 
         IsOpen = true,
         Pages = { },
@@ -2324,6 +2484,12 @@ Library.Window = function(Self, Params)
 
         Window.Size = UDim2.fromOffset(X, Y)
         Tween(Main, { Size = Window.Size }, Fast and 0.08 or nil)
+
+        for _, Preview in Library.Previews do
+            if Preview.Resize then
+                Preview:Resize()
+            end
+        end
     end
 
     local Resizing = nil
@@ -3147,10 +3313,11 @@ Library.Toggle = function(Self, Params)
         local Surface = Theme.Section
         local Off = Readable(Theme.Element, Surface, 0.06)
         local BoxColor = On and Readable(Theme.Accent, Surface, 0.12) or (Hovered and Off:Lerp(White, 0.1) or Off)
+        local StrokeColor = On and BoxColor or Readable(Theme["Light Outline"], Surface, 0.14)
 
         Animate(Box, { BackgroundColor3 = BoxColor }, Instant)
-        Animate(BoxStroke, { Color = BoxColor }, Instant)
-        Animate(Label, { TextColor3 = (On or Hovered) and Theme.Text or Theme["Dim Text"] }, Instant)
+        Animate(BoxStroke, { Color = StrokeColor }, Instant)
+        Animate(Label, { TextColor3 = (On or Hovered) and Theme.Text or Readable(Theme["Dim Text"], Surface, 0.3) }, Instant)
         GlowTo(Shadow, On, Instant, Hovered and 1.2 or 1)
     end
     Themed(function() Paint(true) end)
@@ -4275,6 +4442,11 @@ local function ProjectPoint(CameraCFrame, FieldOfView, ViewSize, World)
     )
 end
 
+-- Pure: preview panel width for a window height, same 0.52 ratio the fixed 270 / 520 pair had.
+local function PreviewWidthFor(WindowHeight)
+    return math.clamp(math.floor(WindowHeight * 0.52), 180, PreviewPanelWidth)
+end
+
 local function IsFiniteVector(Vector)
     return Vector.X == Vector.X and Vector.Y == Vector.Y and Vector.Z == Vector.Z
         and math.abs(Vector.X) < 1e5 and math.abs(Vector.Y) < 1e5 and math.abs(Vector.Z) < 1e5
@@ -4471,7 +4643,7 @@ Library.ESPPreview = function(Self, Params)
     local Page = Self.Page
 
     local Preview = {
-        Width = Params.Width or Params.width or PreviewPanelWidth,
+        FixedWidth = Params.Width or Params.width,
         PlayerName = Params.PlayerName or Params.playername or "player",
         WeaponName = Params.WeaponName or Params.weaponname or "AK-47",
         DistanceText = Params.DistanceText or Params.distancetext or "42m",
@@ -4523,7 +4695,8 @@ Library.ESPPreview = function(Self, Params)
     }
 
     local WindowWidth, WindowHeight = Window.Size.X.Offset, Window.Size.Y.Offset
-    local PanelWidth, PanelHeight = Preview.Width, WindowHeight
+    local PanelHeight = WindowHeight
+    local PanelWidth = Preview.FixedWidth or PreviewWidthFor(PanelHeight)
     local ViewSize = Vector2.new(PanelWidth - 20, PanelHeight - 37)
     local Shown = Window.Current == Page
 
@@ -5056,6 +5229,33 @@ Library.ESPPreview = function(Self, Params)
         Spawn(Build)
     end
 
+    -- Follows the window: same height, width from the ratio, right edge kept in place, and the
+    -- current model is refitted and the overlay re-projected without rebuilding the clone.
+    function Preview:Resize()
+        local OldWidth = PanelWidth
+
+        PanelHeight = Window.Size.Y.Offset
+        PanelWidth = Preview.FixedWidth or PreviewWidthFor(PanelHeight)
+        ViewSize = Vector2.new(PanelWidth - 20, PanelHeight - 37)
+
+        Panel.Size = UDim2.fromOffset(PanelWidth, PanelHeight)
+
+        if PanelWidth ~= OldWidth then
+            local Position = Panel.Position
+            Panel.Position = UDim2.new(Position.X.Scale, Position.X.Offset + OldWidth - PanelWidth, Position.Y.Scale, Position.Y.Offset)
+        end
+
+        if Model then
+            local Fitted = Fit(Model)
+
+            if Fitted then
+                Geometry = Fitted
+                Place()
+                Render()
+            end
+        end
+    end
+
     function Preview:SetSource(Source)
         Preview.Source = Source
         Spawn(Build)
@@ -5112,6 +5312,8 @@ Library.ESPPreview = function(Self, Params)
     end
 
     Spawn(Build)
+
+    table.insert(Library.Previews, Preview)
 
     return setmetatable(Preview, Library)
 end
@@ -5826,6 +6028,53 @@ Library.InitWindow = function(Self)
             Callback = function(Value)
                 Library.BlurSize = Value
                 Library:UpdateEffects()
+            end
+        })
+    end
+
+    local NotifySection = SettingsPage:Section({ Name = "Notifications", Side = 2 }) do
+        NotifySection:Dropdown({
+            Name = "position",
+            Flag = "ui_notifpos",
+            Items = { "Top Right", "Top Left", "Bottom Right", "Bottom Left" },
+            Default = Library.NotifySettings.Position,
+            Callback = function(Value)
+                if Value then
+                    Library.NotifySettings.Position = Value
+                    Library:ApplyNotifLayout()
+                end
+            end
+        })
+
+        NotifySection:Slider({
+            Name = "text size",
+            Flag = "ui_notiftextsize",
+            Min = 8,
+            Max = 24,
+            Default = Library.NotifySettings.TextSize,
+            Decimals = 1,
+            Suffix = "px",
+            Callback = function(Value)
+                Library.NotifySettings.TextSize = Value
+            end
+        })
+
+        NotifySection:Dropdown({
+            Name = "mode",
+            Flag = "ui_notifmode",
+            Items = { "Old", "New" },
+            Default = Library.NotifySettings.Mode,
+            Callback = function(Value)
+                if Value then
+                    Library.NotifySettings.Mode = Value
+                end
+            end
+        })
+
+        NotifySection:Button({
+            Name = "test notification",
+            Callback = function()
+                Library:Notification({ Name = "this is a test notification", Time = 3 })
             end
         })
     end
