@@ -43,6 +43,7 @@ Library = {
 
     Glow = {
         Enabled = true,
+        FollowAccent = true,
         Strength = 1,
         Size = 24,
     },
@@ -66,6 +67,9 @@ Library = {
         ["Dim Text"]      = Color3.fromRGB(202, 204, 204),
         ["Inactive Text"] = Color3.fromRGB(125, 127, 134),
         ["Accent"]        = Color3.fromRGB(255, 230, 194),
+        ["Glow"]          = Color3.fromRGB(255, 230, 194),
+        ["Hover"]         = Color3.fromRGB(255, 255, 255),
+        ["Idle"]          = Color3.fromRGB(70, 70, 70),
     },
 
     Connections = { },
@@ -95,6 +99,32 @@ local AutoloadPath = Library.Directory .. "/autoload.txt"
 
 local Black = Color3.new(0, 0, 0)
 local White = Color3.new(1, 1, 1)
+
+local function Luma(Color)
+    return 0.2126 * Color.R + 0.7152 * Color.G + 0.0722 * Color.B
+end
+
+-- Returns Color unchanged when it already differs from Background by at least Gap in brightness,
+-- otherwise pushes it toward white (dark background) or black (light background) just far enough.
+-- Keeps controls visible whatever the user does in the theme editor.
+local function Readable(Color, Background, Gap)
+    local Own, Behind = Luma(Color), Luma(Background)
+
+    if math.abs(Own - Behind) >= Gap then
+        return Color
+    end
+
+    local Light = Behind < 0.5
+    local Goal = math.clamp(Behind + (Light and Gap or -Gap), 0, 1)
+    local Target = Light and White or Black
+    local Span = Luma(Target) - Own
+
+    if math.abs(Span) < 1e-4 then
+        return Color
+    end
+
+    return Color:Lerp(Target, math.clamp((Goal - Own) / Span, 0, 1))
+end
 
 --#region Helpers
 local function New(Class, Props)
@@ -248,20 +278,46 @@ local function FadeInfo(Kind)
     )
 end
 
+-- Faders can overlap: a page fades while a toggle's settings fade inside it. Each object's real
+-- values are stored once in FadeBase while any fader holds the object, and the alphas of all
+-- holders multiply. A fader that starts during another fade therefore never mistakes the
+-- half-faded values for the real ones, which used to leave settings stuck see-through.
+local FadeBase = setmetatable({ }, { __mode = "k" })
+local FadeHolders = setmetatable({ }, { __mode = "k" })
+
+local function WriteFade(Object)
+    local Base = FadeBase[Object]
+
+    if not Base then
+        return
+    end
+
+    local Alpha = 1
+
+    for Holder in FadeHolders[Object] or { } do
+        Alpha *= Holder.Alpha
+    end
+
+    for Property, Value in Base do
+        Object[Property] = Value + (1 - Value) * (1 - Alpha)
+    end
+end
+
 local function Fader(Root, UseScale, Kind)
     local Fade = {
         Open = Root.Visible,
         Snapshot = nil,
         Tween = nil,
+        Alpha = Root.Visible and 1 or 0,
     }
 
     local Driver = Instance.new("NumberValue")
-    Driver.Value = Fade.Open and 1 or 0
+    Driver.Value = Fade.Alpha
 
     local Scale = UseScale and New("UIScale", { Parent = Root }) or nil
 
     local function Capture()
-        local Snapshot = { }
+        local Held = { }
         local Objects = Root:GetDescendants()
         table.insert(Objects, Root)
 
@@ -269,27 +325,71 @@ local function Fader(Root, UseScale, Kind)
             local Properties = FadeProperties(Object)
 
             if Properties then
-                local Values = { }
-                for _, Property in Properties do
-                    Values[Property] = Object[Property]
+                if not FadeBase[Object] then
+                    local Values = { }
+
+                    for _, Property in Properties do
+                        Values[Property] = Object[Property]
+                    end
+
+                    FadeBase[Object] = Values
                 end
-                table.insert(Snapshot, { Object, Values })
+
+                local Holders = FadeHolders[Object]
+
+                if not Holders then
+                    Holders = { }
+                    FadeHolders[Object] = Holders
+                end
+
+                Holders[Fade] = true
+                table.insert(Held, Object)
             end
         end
 
-        return Snapshot
+        return Held
     end
 
     local function Apply(Alpha)
-        for _, Entry in Fade.Snapshot do
-            local Object = Entry[1]
-            for Property, Value in Entry[2] do
-                Object[Property] = Value + (1 - Value) * (1 - Alpha)
-            end
+        Fade.Alpha = Alpha
+
+        for _, Object in Fade.Snapshot do
+            WriteFade(Object)
         end
 
         if Scale then
             Scale.Scale = 0.96 + 0.04 * Alpha
+        end
+    end
+
+    -- Gives every held object back: to its real values when no other fader holds it, otherwise
+    -- to whatever the remaining holders ask for.
+    local function Release()
+        Fade.Alpha = 1
+
+        for _, Object in Fade.Snapshot do
+            local Holders = FadeHolders[Object]
+
+            if Holders then
+                Holders[Fade] = nil
+
+                if next(Holders) == nil then
+                    FadeHolders[Object] = nil
+
+                    local Base = FadeBase[Object]
+                    FadeBase[Object] = nil
+
+                    for Property, Value in Base or { } do
+                        Object[Property] = Value
+                    end
+                else
+                    WriteFade(Object)
+                end
+            end
+        end
+
+        if Scale then
+            Scale.Scale = 1
         end
     end
 
@@ -307,7 +407,7 @@ local function Fader(Root, UseScale, Kind)
         end
 
         if Fade.Snapshot then
-            Apply(1)
+            Release()
         end
 
         Fade.Snapshot = nil
@@ -430,7 +530,7 @@ local function GlowTo(Shadow, On, Instant, Power)
     local Strength = math.clamp(Library.Glow.Strength * (Power or 1), 0, 1)
 
     return Animate(Shadow, {
-        Color = Theme.Accent,
+        Color = Library.Glow.FollowAccent and Theme.Accent or Theme.Glow,
         BlurRadius = UDim.new(0, Library.Glow.Size),
         Transparency = (On and Library.Glow.Enabled) and 1 - Strength or 1,
     }, Instant)
@@ -596,7 +696,7 @@ local function TabButton(Parent, Text, Order, BackKey, Bottom, Vertical)
     function Tab:Paint(Instant)
         local Active = Tab.Active
 
-        Animate(Fill, { BackgroundColor3 = Active and White or (Tab.Hovered and Color3.fromRGB(110, 110, 110) or Color3.fromRGB(60, 60, 60)) }, Instant)
+        Animate(Fill, { BackgroundColor3 = Active and Theme.Hover or (Tab.Hovered and Theme.Hover:Lerp(Theme.Idle, 0.75) or Theme.Idle:Lerp(Black, 0.15)) }, Instant)
         Animate(Line, { BackgroundColor3 = Theme.Accent, Size = Vertical and UDim2.new(0, 2, Active and 1 or 0, 0) or UDim2.new(Active and 1 or 0, 0, 0, 1) }, Instant)
         Animate(Label, { TextColor3 = Active and Theme.Text or (Tab.Hovered and Theme["Dim Text"] or Theme["Inactive Text"]) }, Instant)
         GlowTo(Shadow, Active, Instant, 0.45)
@@ -666,7 +766,7 @@ local function ButtonFrame(Parent, Text, Props, BackKey)
     function Item:Paint(Instant)
         local Hovered = Item.Hovered
 
-        Animate(Fill, { BackgroundColor3 = Hovered and White or Color3.fromRGB(70, 70, 70) }, Instant)
+        Animate(Fill, { BackgroundColor3 = Hovered and Theme.Hover or Theme.Idle }, Instant)
         Animate(Line, { BackgroundColor3 = Theme.Accent, Size = UDim2.new(Hovered and 1 or 0, 0, 0, 1) }, Instant)
         Animate(Label, { TextColor3 = Hovered and Theme.Text or Theme["Dim Text"] }, Instant)
         GlowTo(Shadow, Hovered, Instant, 0.45)
@@ -3044,7 +3144,9 @@ Library.Toggle = function(Self, Params)
 
     local function Paint(Instant)
         local On = Toggle.Value
-        local BoxColor = On and Theme.Accent or (Hovered and Theme.Element:Lerp(White, 0.1) or Theme.Element)
+        local Surface = Theme.Section
+        local Off = Readable(Theme.Element, Surface, 0.06)
+        local BoxColor = On and Readable(Theme.Accent, Surface, 0.12) or (Hovered and Off:Lerp(White, 0.1) or Off)
 
         Animate(Box, { BackgroundColor3 = BoxColor }, Instant)
         Animate(BoxStroke, { Color = BoxColor }, Instant)
@@ -3432,9 +3534,10 @@ Library.Slider = function(Self, Params)
     local function Paint(Instant)
         local Active = Hovered or Slider.Sliding
 
+        local Surface = Theme.Section
         Animate(Bar, { BackgroundColor3 = Theme.Field }, Instant)
-        Animate(Fill, { BackgroundColor3 = Theme.Accent }, Instant)
-        Animate(BarStroke, { Color = Active and Theme["Light Outline"] or Theme.Element }, Instant)
+        Animate(Fill, { BackgroundColor3 = Readable(Theme.Accent, Theme.Field, 0.12) }, Instant)
+        Animate(BarStroke, { Color = Readable(Active and Theme["Light Outline"] or Theme.Element, Surface, 0.06) }, Instant)
         Animate(Title, { TextColor3 = Active and Theme.Text or Theme["Dim Text"] }, Instant)
         Animate(ValueLabel, { TextColor3 = Slider.Sliding and Theme.Accent or Theme["Dim Text"] }, Instant)
         GlowTo(FillGlow, true, Instant, Slider.Sliding and 1.2 or 0.55)
@@ -5662,6 +5765,16 @@ Library.InitWindow = function(Self)
             Default = Library.Glow.Enabled,
             Callback = function(Value)
                 Library.Glow.Enabled = Value
+                Library:Refresh()
+            end
+        })
+
+        EffectsSection:Toggle({
+            Name = "glow follows accent",
+            Flag = "ui_glowfollow",
+            Default = Library.Glow.FollowAccent,
+            Callback = function(Value)
+                Library.Glow.FollowAccent = Value
                 Library:Refresh()
             end
         })
