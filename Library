@@ -2260,8 +2260,12 @@ Library.LogoOverlay = function(Self, Params)
 
     if not Image then
         Frame:Destroy()
+        warn("[descendant] logo overlay not created, logo asset unavailable: " .. tostring(Library.Logo.Error))
         return nil
     end
+
+    Frame.ZIndex = 10
+    print(string.format("[descendant] logo overlay created, size %d, parent %s", Overlay.Size, Library.Holder.Name == "\0" and "holder" or Library.Holder.Name))
 
     Draggable(Image, Frame, "Logo", function()
         return Library.MenuOpen
@@ -5913,7 +5917,11 @@ Library.InitWindow = function(Self)
 
     -- Host scripts that build their own stages never call LogoOverlay, so create it here.
     if not Library.LogoOverlayObject then
-        Library:LogoOverlay({ })
+        local Ok, Error = pcall(Library.LogoOverlay, Library, { })
+
+        if not Ok then
+            warn("[descendant] logo overlay failed: " .. tostring(Error))
+        end
     end
 
     local SettingsPage = Window:Page({ Name = "Settings" })
