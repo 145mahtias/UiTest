@@ -630,7 +630,7 @@ local function Highlight(Parent, Inset)
     return Line
 end
 
-local function Draggable(Handle, Target, Id)
+local function Draggable(Handle, Target, Id, Gate)
     local Dragging, DragStart, StartPosition = false, nil, nil
 
     if Id then
@@ -638,7 +638,7 @@ local function Draggable(Handle, Target, Id)
     end
 
     Connect(Handle.InputBegan, function(Input)
-        if IsClick(Input) then
+        if IsClick(Input) and (not Gate or Gate()) then
             Dragging = true
             DragStart = Input.Position
             StartPosition = Target.Position
@@ -2233,6 +2233,57 @@ Library.Watermark = function(Self, Params)
 
     Library.WatermarkObject = Watermark
     return setmetatable(Watermark, Library)
+end
+--#endregion
+
+--#region LogoOverlay
+-- The spinning logo pinned to the top right. It lives in Library.Holder on its own, not in the
+-- window's fade list, so it stays on screen when the menu is closed. It can be dragged only while
+-- the menu is open, so a click in game never grabs it; position is saved with the layout.
+Library.LogoOverlay = function(Self, Params)
+    Params = Params or { }
+
+    local Overlay = {
+        Size = Params.Size or Params.size or 48,
+        Items = { },
+    }
+
+    local Frame = New("Frame", {
+        Parent = Library.Holder,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -14, 0, 14),
+        Size = UDim2.fromOffset(Overlay.Size, Overlay.Size),
+        BackgroundTransparency = 1,
+    })
+
+    local Image = Library:CreateLogo(Frame, UDim2.fromOffset(0, 0), Overlay.Size)
+
+    if not Image then
+        Frame:Destroy()
+        return nil
+    end
+
+    Draggable(Image, Frame, "Logo", function()
+        return Library.MenuOpen
+    end)
+
+    local LogoFader = Fader(Frame, false, "Window")
+
+    Overlay.Items = { Logo = Wrap(Frame), Image = Wrap(Image) }
+
+    function Overlay:SetSize(Value)
+        Value = math.clamp(math.floor(tonumber(Value) or Overlay.Size), 16, 256)
+        Overlay.Size = Value
+        Frame.Size = UDim2.fromOffset(Value, Value)
+        Image.Size = UDim2.fromOffset(Value, Value)
+    end
+
+    function Overlay:SetVisibility(Bool)
+        LogoFader:Set(Bool and true or false)
+    end
+
+    Library.LogoOverlayObject = Overlay
+    return setmetatable(Overlay, Library)
 end
 --#endregion
 
@@ -5907,6 +5958,30 @@ Library.InitWindow = function(Self)
             })
         end
 
+        if Library.LogoOverlayObject then
+            MenuSection:Toggle({
+                Name = "logo overlay",
+                Flag = "ui_logo",
+                Default = true,
+                Callback = function(Value)
+                    Library.LogoOverlayObject:SetVisibility(Value)
+                end
+            })
+
+            MenuSection:Slider({
+                Name = "logo size",
+                Flag = "ui_logosize",
+                Min = 24,
+                Max = 160,
+                Default = Library.LogoOverlayObject.Size,
+                Decimals = 1,
+                Suffix = "px",
+                Callback = function(Value)
+                    Library.LogoOverlayObject:SetSize(Value)
+                end
+            })
+        end
+
         MenuSection:Dropdown({
             Name = "animation style",
             Flag = "ui_animstyle",
@@ -6943,6 +7018,7 @@ Library.Loader = function(Self, Params)
                         local Window = Library:Window({ Name = Params.Name or "descendant.lua" })
                         Library:Watermark({ })
                         Library:KeybindList({ })
+                        Library:LogoOverlay({ })
                         Library:Account({ Username = Info.Username })
                         Window:InitWindow()
                     end,
